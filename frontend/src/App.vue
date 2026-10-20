@@ -5,7 +5,13 @@ import DOMPurify from 'dompurify'
 import { BookOpen, Bot, Brain, FileText, GraduationCap, LayoutDashboard, Send, Upload, Sparkles, ClipboardList, Database, RefreshCw, Download, MessageCircle, Menu } from 'lucide-vue-next'
 import { api } from './api/client'
 
-const active = ref('chat'), course = ref('大数据与人工智能'), level = ref('初学者'), threshold = ref(0.25)
+const DEFAULT_COURSES = ['大数据与人工智能','Python 程序设计','深度学习基础','Linux 系统管理','通用课程']
+const savedCourses = (() => { try { const v = JSON.parse(localStorage.getItem('zhixue_courses') || 'null'); return Array.isArray(v) && v.length ? v : DEFAULT_COURSES } catch { return DEFAULT_COURSES } })()
+const courses = ref([...new Set([...DEFAULT_COURSES, ...savedCourses])])
+const active = ref('chat'), course = ref(courses.value.includes(localStorage.getItem('zhixue_current_course')) ? localStorage.getItem('zhixue_current_course') : '大数据与人工智能'), level = ref('初学者'), threshold = ref(0.25)
+function persistCourses(){ localStorage.setItem('zhixue_courses', JSON.stringify(courses.value)); localStorage.setItem('zhixue_current_course', course.value) }
+function addCourse(){ const name = window.prompt('请输入新课程名称（例如：机器学习基础）')?.trim(); if(!name)return; if(name.length>60){ error.value='课程名称不能超过 60 个字符'; return } if(courses.value.some(c=>c.toLocaleLowerCase()===name.toLocaleLowerCase())){ course.value=courses.value.find(c=>c.toLocaleLowerCase()===name.toLocaleLowerCase()); persistCourses(); refresh(); return } courses.value.push(name); course.value=name; persistCourses(); searchResults.value=[]; papers.value=[]; refresh(); status.value=`已添加课程：${name}` }
+function changeCourse(){ persistCourses(); searchResults.value=[]; papers.value=[]; refresh() }
 const searchQuery = ref(''), searchResults = ref([]), searchBusy = ref(false), evalText = ref(''), evalResult = ref(null), evalBusy = ref(false)
 const messages = ref([{role:'assistant',content:'你好！我是你的 AI 课程学习助手。你可以上传课程 PDF，之后我会优先根据课程资料回答；也可以生成知识点总结、练习题、复习卡片或学习计划。'}])
 const input = ref(''), busy = ref(false), status = ref('正在连接后端…'), error = ref('')
@@ -30,7 +36,7 @@ const currentTitle=computed(()=>({chat:'AI 学习问答',library:'课程知识�
 <div class="shell">
   <aside class="sidebar">
     <div class="brand"><div class="brand-icon"><GraduationCap :size="24"/></div><div><strong>知学 AI</strong><small>COURSE LEARNING COPILOT</small></div></div>
-    <div class="course-pill"><BookOpen :size="16"/><select v-model="course" @change="refresh();searchResults=[]" aria-label="当前课程"><option>大数据与人工智能</option><option>Python 程序设计</option><option>深度学习基础</option><option>Linux 系统管理</option><option>通用课程</option></select></div>
+    <div class="course-pill"><BookOpen :size="16"/><select v-model="course" @change="changeCourse" aria-label="当前课程"><option v-for="c in courses" :key="c" :value="c">{{c}}</option></select><button class="add-course-btn" title="自定义添加课程" aria-label="添加课程" @click="addCourse">+</button></div>
     <div class="nav-label">学习工作台</div>
     <button v-for="item in [{id:'chat',label:'AI 学习问答',icon:MessageCircle},{id:'library',label:'课程知识库',icon:BookOpen},{id:'study',label:'学习材料生成',icon:Brain},{id:'data',label:'数据练习分析',icon:Database},{id:'reports',label:'学习报告',icon:FileText},{id:'eval',label:'RAG 检索评测',icon:ClipboardList}]" :key="item.id" class="nav-item" :class="{active:active===item.id}" @click="active=item.id"><component :is="item.icon" :size="18"/><span>{{item.label}}</span><span v-if="item.id==='library'&&papers.length" class="count">{{papers.length}}</span></button>
     <div class="sidebar-bottom"><div class="status-dot" :class="{offline:status==='后端未连接'}"></div><span>{{status}}</span><button title="刷新状态" @click="refresh"><RefreshCw :size="14"/></button></div>
