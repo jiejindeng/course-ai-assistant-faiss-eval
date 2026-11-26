@@ -2,7 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 from typing import Any
-import hashlib, json, re, threading
+import hashlib, json, re, threading, math, os
 import numpy as np
 from pypdf import PdfReader
 from config import PAPERS_DIR, EMBEDDING_MODEL, EMBEDDING_DEVICE, EMBEDDING_BATCH_SIZE
@@ -84,11 +84,27 @@ def _save(course: str | None, items: list[dict[str, Any]], texts: list[str] | No
     meta_path.write_text(json.dumps({"course": name, "embedding_model": EMBEDDING_MODEL, "items": items}, ensure_ascii=False, indent=2), encoding="utf-8")
     _cache[normalize_course(course)[1]] = (index, items)
 
-def extract_pdf(path: Path) -> str:
-    return "\n\n".join(page.extract_text() or "" for page in PdfReader(str(path)).pages).strip()
+def extract_document(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        return "\n\n".join(page.extract_text() or "" for page in PdfReader(str(path)).pages).strip()
+    if suffix == ".docx":
+        from docx import Document
+        doc = Document(str(path))
+        return "\n".join(p.text for p in doc.paragraphs if p.text.strip()).strip()
+    if suffix == ".pptx":
+        from pptx import Presentation
+        prs = Presentation(str(path)); parts=[]
+        for i, slide in enumerate(prs.slides, 1):
+            texts=[shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False) and shape.text.strip()]
+            if texts: parts.append(f"[幻灯片 {i}]\n" + "\n".join(texts))
+        return "\n\n".join(parts).strip()
+    if suffix in {".txt", ".md"}:
+        return path.read_text(encoding="utf-8-sig").strip()
+    raise ValueError("不支持的文件格式")
 
 def index_file(path: Path, course: str = "通用课程") -> dict[str, Any]:
-    text = extract_pdf(path)
+    text = extract_document(path)
     if not text: raise ValueError("没有从 PDF 中提取到可检索文本；扫描件请先 OCR。")
     chunks = split_text(text)
     with _lock:
@@ -96,9 +112,42 @@ def index_file(path: Path, course: str = "通用课程") -> dict[str, Any]:
         retained = [x for x in items if x.get("filename") != path.name]
         additions = [{"course": name, "filename": path.name, "chunk_id": i + 1, "text": chunk, "page": None} for i, chunk in enumerate(chunks)]
         _save(name, retained + additions)
-    return {"course": name, "filename": path.name, "chunks": len(chunks), "characters": len(text), "embedding_model": EMBEDDING_MODEL, "index_type": "FAISS IndexFlatIP (cosine similarity)", "status": "indexed"}
+    return {"course": name, "filename": path.name, "chunks": len(chunks), "characters": len(text), "embedding_model": EMBEDDING_MODEL, "index_type": "FAISS + BM25 hybrid (cosine similarity)", "status": "indexed"}
 
-def search(query: str, top_k: int = 4, course: str = "通用课程", threshold: float = 0.0) -> list[dict[str, Any]]:
+def _tokens(text: str) -> list[str]:
+    # Character bigrams retain useful Chinese terms without requiring a tokenizer.
+    text = (text or "").lower()
+    words = re.findall(r"[a-z0-9_]+|[\u4e00-\u9fff]+", text)
+    tokens: list[str] = []
+    for word in words:
+        if re.fullmatch(r"[\u4e00-\u9fff]+", word):
+            tokens.extend([word[i:i+2] for i in range(max(1, len(word)-1))] if len(word) > 1 else [word])
+        else:
+            tokens.append(word)
+    return tokens
+
+def _bm25_scores(query: str, items: list[dict[str, Any]]) -> list[float]:
+    qtokens = _tokens(query)
+    docs = [_tokens(x.get("text", "")) for x in items]
+    if not qtokens or not docs: return [0.0] * len(docs)
+    n = len(docs); avgdl = sum(map(len, docs)) / max(1, n); k1, b = 1.5, 0.75
+    df: dict[str, int] = {}
+    for doc in docs:
+        for term in set(doc): df[term] = df.get(term, 0) + 1
+    scores=[]
+    for doc in docs:
+        tf: dict[str,int] = {}
+        for term in doc: tf[term] = tf.get(term,0)+1
+        score=0.0
+        for term in qtokens:
+            f=tf.get(term,0)
+            if not f: continue
+            idf=math.log(1+(n-df.get(term,0)+0.5)/(df.get(term,0)+0.5))
+            score += idf * (f*(k1+1))/(f+k1*(1-b+b*len(doc)/max(avgdl,1)))
+        scores.append(score)
+    return scores
+
+def search(query: str, top_k: int = 4, course: str = "通用课程", threshold: float = 0.0, mode: str = "hybrid", rerank: bool = False) -> list[dict[str, Any]]:
     query = (query or "").strip(); threshold = max(-1.0, min(1.0, float(threshold)))
     if not query or top_k < 1: return []
     with _lock:
@@ -107,8 +156,50 @@ def search(query: str, top_k: int = 4, course: str = "通用课程", threshold: 
         vector = _embed([QUERY_PREFIX + query])
         if vector.shape[1] != index.d:
             _save(name, items); name, index, items, folder, uploads = _load(name)
-        scores, ids = index.search(vector, min(int(top_k), index.ntotal))
-        return [{**items[int(i)], "score": round(float(s), 4)} for s, i in zip(scores[0], ids[0]) if i >= 0 and float(s) >= threshold]
+        candidate_k = min(max(int(top_k) * 4, int(top_k)), index.ntotal)
+        scores, ids = index.search(vector, candidate_k)
+        dense = {int(i): float(sc) for sc, i in zip(scores[0], ids[0]) if i >= 0}
+        bm25 = _bm25_scores(query, items)
+        bm_order = sorted(range(len(items)), key=lambda i: bm25[i], reverse=True)[:candidate_k]
+        if mode == "dense":
+            ranked = sorted(dense, key=lambda i: dense[i], reverse=True)
+        elif mode == "bm25":
+            ranked = bm_order
+        else:
+            # Reciprocal Rank Fusion combines lexical and semantic rankings.
+            dense_order = sorted(dense, key=lambda i: dense[i], reverse=True)
+            rrf = {}
+            for rank, idx in enumerate(dense_order, 1): rrf[idx] = rrf.get(idx, 0) + 1/(60+rank)
+            for rank, idx in enumerate(bm_order, 1): rrf[idx] = rrf.get(idx, 0) + 1/(60+rank)
+            ranked = sorted(rrf, key=rrf.get, reverse=True)
+        results=[]
+        for idx in ranked:
+            item = items[idx]
+            # Threshold always uses cosine similarity, not the fused score.
+            cosine = dense.get(idx)
+            if cosine is None:
+                cosine = float(np.dot(vector[0], index.reconstruct(int(idx))))
+            if cosine < threshold: continue
+            results.append({**item, "score": round(float(cosine),4), "bm25_score": round(float(bm25[idx]),4), "retrieval_mode": mode})
+            if len(results) >= min(index.ntotal, int(top_k) * 4): break
+        if rerank and results:
+            try:
+                from sentence_transformers import CrossEncoder
+                global _reranker, _reranker_name
+                model_name = os.getenv("RERANKER_MODEL", "")
+                if model_name:
+                    if globals().get("_reranker") is None or globals().get("_reranker_name") != model_name:
+                        globals()["_reranker"] = CrossEncoder(model_name)
+                        globals()["_reranker_name"] = model_name
+                    pairs = [[query, x["text"]] for x in results]
+                    rr = globals()["_reranker"].predict(pairs)
+                    results = [dict(x, rerank_score=round(float(sc),4)) for x,sc in zip(results,rr)]
+                    results.sort(key=lambda x:x["rerank_score"], reverse=True)
+                else:
+                    for x in results: x["rerank_warning"] = "未配置 RERANKER_MODEL，未执行重排序"
+            except Exception as exc:
+                for x in results: x["rerank_warning"] = f"重排序未启用：{exc}"
+        return results[:top_k]
 
 def list_documents(course: str | None = None) -> list[dict[str, Any]]:
     if course:
@@ -144,4 +235,4 @@ def evaluate_retrieval(course: str, cases: list[dict[str, Any]], top_k: int = 5,
         score_sum += sum(h["score"] for h in hits); score_n += len(hits)
         rows.append({"query": q, "expected_filename": filename, "hit": hit, "rank": rank, "retrieved": [{"filename": h["filename"], "chunk_id": h["chunk_id"], "score": h["score"], "excerpt": h["text"][:220]} for h in hits]})
     n = len(rows)
-    return {"course": course, "cases": n, "top_k": top_k, "threshold": threshold, "hit_rate": round(hit_count/n, 4) if n else 0, "mrr": round(reciprocal_sum/n, 4) if n else 0, "mean_similarity": round(score_sum/score_n, 4) if score_n else 0, "metrics_note": "Hit Rate@K：命中预期文件/文本的查询比例；MRR：首个命中排名倒数的均值；平均相似度只对返回结果计算。结果依赖人工标注的 expected_filename 或 expected_text。", "results": rows}
+    return {"course": course, "cases": n, "top_k": top_k, "threshold": threshold, "hit_rate": round(hit_count/n, 4) if n else 0, "mrr": round(reciprocal_sum/n, 4) if n else 0, "precision_at_k": round(sum((1 if r["hit"] else 0)/max(1, top_k) for r in rows)/n,4) if n else 0, "recall_at_k": round(hit_count/n,4) if n else 0, "ndcg_at_k": round(sum((1/math.log2((r["rank"] or (top_k+1))+1)) if r["hit"] else 0 for r in rows)/n,4) if n else 0, "mean_similarity": round(score_sum/score_n, 4) if score_n else 0, "metrics_note": "指标基于每题单个 expected_filename 或 expected_text 标注；多相关文档场景应扩展标注集。", "results": rows}

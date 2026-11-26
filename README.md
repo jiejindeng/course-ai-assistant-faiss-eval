@@ -120,3 +120,47 @@ EMBEDDING_BATCH_SIZE=32
 - 首次加载 Embedding 模型需要联网；如果模型下载失败，可先手动下载模型并将 `EMBEDDING_MODEL` 配置为本地路径。
 - 重新上传 PDF 时会重建当前本地 FAISS 索引，适合课程级小中型知识库；超大知识库可后续改为增量索引与后台任务队列。
 - 当前按课程名隔离知识库，但没有用户登录和多租户隔离，不建议直接暴露到公网。
+
+## V2 升级内容（本次）
+
+- **课程管理 API**：新增 `GET/POST /api/courses` 和 `DELETE /api/courses/{name}`，课程名称持久化到 `backend/storage/papers/courses.json`。前端创建课程时同步写入后端。
+- **多格式资料入库**：支持 PDF、DOCX、PPTX、TXT、Markdown。扫描版 PDF 仍需 OCR；复杂版式、表格和图片中的文字可能需要专门解析/OCR。
+- **混合检索**：默认使用 FAISS 语义召回 + 内置 BM25 词项召回，通过 RRF 合并；支持 `dense`、`bm25`、`hybrid` 三种模式。相似度阈值仍以余弦相似度分数过滤。
+- **可选 Cross-Encoder 重排序**：在 `.env` 配置 `RERANKER_MODEL` 后，检索实验台勾选重排序。首次加载模型可能下载权重；未配置时不启用。
+- **检索评测扩展**：新增 Precision@K、Recall@K、NDCG@K 展示；指标仍依赖人工标注的 `expected_filename` 或 `expected_text`，当前每题按一个相关目标计算。
+- **真实 API 状态诊断**：顶部显示真实 API / 本地演示模式；增加“测试 API”按钮与 `/api/model/status`、`/api/model/test`。真实 API 请求异常会明确报错，不应被当作成功答案。
+
+### 真实 API 配置
+
+在 `backend/.env` 中配置服务商支持的 OpenAI-compatible 参数：
+
+```env
+LLM_PROVIDER=openai
+LLM_API_KEY=你的密钥
+LLM_BASE_URL=https://你的服务商提供的/v1
+LLM_MODEL=服务商支持的模型名
+```
+
+重启 FastAPI 后，查看前端模式标识，并点击“测试 API”。如果仍显示“本地演示模式”，说明后端读取到的配置不是完整真实 API 配置。请确认 `.env` 位于 `backend/` 目录、变量名正确且重启了后端。切勿将密钥填写到前端代码或提交到 Git。
+
+### 可选重排序配置
+
+```env
+RERANKER_MODEL=BAAI/bge-reranker-base
+```
+
+重排序模型需要额外下载和内存；低配置机器可先不启用。Embedding 模型用于向量召回，Reranker 用于对候选文本重新排序，两者不可混为一谈。
+
+### 重要说明
+
+本次对后端 Python 文件进行了语法编译检查。当前执行环境未完成 npm 依赖安装，因此没有完成 Vue 生产构建，也没有在真实模型服务、真实 FAISS 索引和跨平台环境中完成端到端验证。首次使用仍需按依赖安装步骤部署并测试。
+
+## 学生学习中心
+
+V3 学生学习中心提供课程维度的学习统计、学习目标、活动记录和最近学习时间线。详细接口与数据说明见 `docs/STUDENT_CENTER.md`。当前使用 `demo-student` 演示身份，正式多用户部署前必须接入认证和权限校验。
+
+### 课程 CRUD 与索引隔离
+
+课程管理支持新增、编辑（名称/简介）和删除。课程重命名会迁移对应课程哈希目录，保留 `knowledge.faiss`、`metadata.json` 和上传文件；删除课程仅从课程列表移除，不自动删除索引数据。每门课程独立存储索引，检索请求必须携带当前课程名称。
+
+课程文档支持 PDF、DOCX、PPTX、TXT、MD；检索支持 BM25、Embedding、RRF 混合检索以及可选 Cross-Encoder 重排序。RAG 评测页可通过标注预期文件名或文本的 JSON 问题集计算 Hit Rate、MRR、Precision、Recall、NDCG 等指标。

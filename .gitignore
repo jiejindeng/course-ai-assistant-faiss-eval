@@ -1,11 +1,12 @@
+.env
 .venv/
 __pycache__/
 *.py[cod]
-.env
 node_modules/
 dist/
-backend/storage/papers/*.pdf
-backend/storage/papers/knowledge_index.json
-backend/storage/datasets/*.csv
-backend/storage/reports/*.md
 backend/storage/papers/courses/
+backend/storage/papers/courses.json
+backend/storage/datasets/*
+backend/storage/reports/*
+!backend/storage/datasets/.gitkeep
+!backend/storage/reports/.gitkeep

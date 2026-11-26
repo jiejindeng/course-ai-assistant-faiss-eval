@@ -1,4 +1,5 @@
 from llm import generate
+from config import LLM_PROVIDER, LLM_MODEL
 from rag.knowledge import search
 
 SYSTEM = "你是一名耐心、严谨的课程学习助手。优先依据给出的课程资料回答；资料不足时明确说明，不要编造教材出处。用中文回答，结构清楚，适合初学者。解释概念时尽量包含定义、直观理解、例子和常见误区。"
@@ -10,7 +11,7 @@ async def answer_question(question: str, course: str = "通用课程", threshold
     else: context = f"当前课程“{course}”知识库在相似度阈值 {threshold} 下没有检索到相关资料。请告知学生这一点，不要假装引用了教材。"
     prompt = f"课程：{course}\n学生问题：{question}\n\n检索到的课程资料：\n{context}\n\n请先依据资料回答，区分资料中的事实与补充解释。"
     result = await generate(SYSTEM, prompt)
-    return {"answer": result, "course":course, "threshold":threshold, "sources": [{"course":h.get("course",course),"filename":h["filename"],"chunk_id":h["chunk_id"],"score":h["score"],"excerpt":h["text"][:400]} for h in hits], "mode":"rag" if hits else "general"}
+    return {"answer": result, "course":course, "threshold":threshold, "sources": [{"course":h.get("course",course),"filename":h["filename"],"chunk_id":h["chunk_id"],"score":h["score"],"excerpt":h["text"][:400]} for h in hits], "mode":"rag" if hits else "general", "llm_mode":"real_api" if LLM_PROVIDER == "openai" else "mock", "llm_model": LLM_MODEL or None}
 
 async def create_study_material(kind: str, topic: str, level: str = "初学者", course: str = "通用课程", threshold: float = 0.25):
     hits = search(topic, top_k=5, course=course, threshold=threshold)

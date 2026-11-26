@@ -22,3 +22,5 @@ CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5")
 EMBEDDING_DEVICE = os.getenv("EMBEDDING_DEVICE", "")  # blank = sentence-transformers auto
 EMBEDDING_BATCH_SIZE = int(os.getenv("EMBEDDING_BATCH_SIZE", "32"))
+
+RERANKER_MODEL = os.getenv("RERANKER_MODEL", "")
