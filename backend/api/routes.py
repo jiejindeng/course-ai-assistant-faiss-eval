@@ -1,19 +1,24 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from pathlib import Path
 import shutil, pandas as pd, json, hashlib, os, sqlite3
 from datetime import datetime, timezone
 from config import PAPERS_DIR, DATASETS_DIR, REPORTS_DIR, LLM_PROVIDER, LLM_MODEL, LLM_BASE_URL, LLM_API_KEY
 from rag.knowledge import index_file, list_documents, search, index_status, evaluate_retrieval, _paths
-from agent.agent import answer_question, create_study_material
+from agent.agent import answer_question, create_study_material, stream_answer_question
 from tool_registry.tools import analyze_csv, save_report
 
 router = APIRouter(prefix="/api")
+class ChatMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=12000)
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     course: str = "通用课程"
     threshold: float = Field(default=0.25, ge=-1, le=1)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=20)
 class MaterialRequest(BaseModel):
     topic: str = Field(min_length=1, max_length=300)
     kind: str = "summary"
@@ -200,6 +205,20 @@ async def model_test():
 async def chat(req: ChatRequest):
     try: return await answer_question(req.message, req.course, req.threshold)
     except Exception as e: raise HTTPException(500, str(e))
+
+@router.post("/chat/stream")
+async def chat_stream(req: ChatRequest):
+    """Server-Sent Events: metadata, incremental tokens, then completion."""
+    async def event_stream():
+        import asyncio
+        try:
+            async for event in stream_answer_question(req.message, req.course, req.threshold, [m.model_dump() for m in req.history[-12:]]):
+                payload = json.dumps(event, ensure_ascii=False)
+                yield f"data: {payload}\n\n"
+        except Exception as exc:
+            payload = json.dumps({"type":"error", "data":str(exc)}, ensure_ascii=False)
+            yield f"data: {payload}\n\n"
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers={"Cache-Control":"no-cache", "X-Accel-Buffering":"no", "Connection":"keep-alive"})
 
 @router.post("/papers/upload")
 async def upload_paper(file: UploadFile = File(...), course: str = Query("通用课程", min_length=1, max_length=120)):

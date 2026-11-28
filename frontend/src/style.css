@@ -9,3 +9,27 @@
 @media(max-width:900px){.student-stats{grid-template-columns:repeat(2,1fr)}.student-columns{grid-template-columns:1fr}}@media(max-width:500px){.student-stats{grid-template-columns:1fr 1fr}.student-stat{padding:12px}.student-stat strong{font-size:19px}}
 
 .course-action-btn{flex-shrink:0;width:24px;height:24px;border:1px solid #e2e5ef;border-radius:7px;background:#fff;color:#777f98;display:grid;place-items:center;cursor:pointer;padding:0}.course-action-btn:hover{color:#6259e8;border-color:#bcb7ff}.course-action-btn.danger:hover{color:#c24141;border-color:#f0b5b5}
+
+/* Streaming answer indicator */
+.stream-cursor{display:inline-block;margin-top:6px;color:#64748b;font-size:12px;animation:streamPulse 1s ease-in-out infinite}
+@keyframes streamPulse{0%,100%{opacity:.45}50%{opacity:1}}
+
+/* ChatGPT-like conversation controls and streaming Markdown */
+.markdown-body { line-height: 1.75; overflow-wrap: anywhere; }
+.markdown-body p { margin: 0 0 10px; }
+.markdown-body p:last-child { margin-bottom: 0; }
+.markdown-body h1,.markdown-body h2,.markdown-body h3 { margin: 16px 0 8px; line-height: 1.35; }
+.markdown-body ul,.markdown-body ol { padding-left: 24px; margin: 8px 0 12px; }
+.markdown-body li { margin: 4px 0; }
+.markdown-body blockquote { margin: 10px 0; padding: 8px 12px; border-left: 3px solid var(--primary, #6475d8); background: rgba(100,117,216,.07); border-radius: 0 8px 8px 0; }
+.markdown-body pre { max-width: 100%; overflow-x: auto; padding: 12px 14px; border-radius: 9px; background: #171b2b; color: #eef1ff; font-size: 13px; }
+.markdown-body code { padding: 2px 5px; border-radius: 4px; background: rgba(120,130,150,.13); font-size: .92em; }
+.markdown-body pre code { padding: 0; background: transparent; }
+.markdown-body table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.markdown-body th,.markdown-body td { border: 1px solid var(--border, #e5e7eb); padding: 7px 10px; text-align: left; }
+.message-actions { display:flex; gap:8px; margin-top:8px; }
+.message-actions button { display:inline-flex; align-items:center; gap:5px; border:0; background:transparent; color:var(--muted, #73798a); font-size:12px; cursor:pointer; padding:5px 7px; border-radius:6px; }
+.message-actions button:hover { background:rgba(100,117,216,.09); color:var(--primary, #6475d8); }
+.message-actions button:disabled { opacity:.45; cursor:not-allowed; }
+.stop-btn { background:#b94747 !important; }
+.stop-btn:hover { background:#a83b3b !important; }

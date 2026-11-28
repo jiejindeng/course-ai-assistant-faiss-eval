@@ -164,3 +164,7 @@ V3 学生学习中心提供课程维度的学习统计、学习目标、活动�
 课程管理支持新增、编辑（名称/简介）和删除。课程重命名会迁移对应课程哈希目录，保留 `knowledge.faiss`、`metadata.json` 和上传文件；删除课程仅从课程列表移除，不自动删除索引数据。每门课程独立存储索引，检索请求必须携带当前课程名称。
 
 课程文档支持 PDF、DOCX、PPTX、TXT、MD；检索支持 BM25、Embedding、RRF 混合检索以及可选 Cross-Encoder 重排序。RAG 评测页可通过标注预期文件名或文本的 JSON 问题集计算 Hit Rate、MRR、Precision、Recall、NDCG 等指标。
+
+### 流式问答
+
+AI 学习问答支持 SSE 流式输出：后端检索课程资料后逐段推送生成内容，前端实时显示回答和参考资料。接口为 `POST /api/chat/stream`。真实模型需在 `backend/.env` 配置 OpenAI 兼容 API；未配置时使用分段演示文本。详细说明见 `docs/STREAMING_CHAT.md`。

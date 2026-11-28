@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { BookOpen, Bot, Brain, FileText, GraduationCap, LayoutDashboard, Send, Upload, Sparkles, ClipboardList, Database, RefreshCw, Download, MessageCircle, Menu, Target, Clock3, Trophy, CheckCircle2, Pencil, Trash2 } from 'lucide-vue-next'
@@ -13,10 +13,15 @@ function persistCourses(){ localStorage.setItem('zhixue_courses', JSON.stringify
 async function addCourse(){ const name = window.prompt('请输入新课程名称（例如：机器学习基础）')?.trim(); if(!name)return; if(name.length>60){ error.value='课程名称不能超过 60 个字符'; return } try { await api.createCourse(name); if(!courses.value.includes(name)) courses.value.push(name); course.value=name; persistCourses(); searchResults.value=[]; papers.value=[]; await refresh(); status.value=`已创建课程：${name}` } catch(e){error.value=e.message} }
 async function editCourse(){ const old=course.value; if(old==='通用课程'){error.value='系统默认课程不能重命名';return} const name=window.prompt('修改课程名称',old)?.trim(); if(!name)return; const description=window.prompt('课程简介（可留空）','') ?? ''; try{await api.updateCourse(old,name,description);courses.value=courses.value.map(x=>x===old?name:x);course.value=name;persistCourses();await refresh();status.value=`课程已更新：${name}`}catch(e){error.value=e.message} }
 async function removeCourse(){ const name=course.value; if(name==='通用课程'){error.value='系统默认课程不能删除';return} if(!window.confirm(`确定删除课程“${name}”吗？课程索引文件会保留在磁盘中。`))return; try{await api.deleteCourse(name);courses.value=courses.value.filter(x=>x!==name);course.value='大数据与人工智能';persistCourses();await refresh();status.value=`已删除课程：${name}`}catch(e){error.value=e.message} }
-function changeCourse(){ persistCourses(); searchResults.value=[]; papers.value=[]; refresh() }
+function changeCourse(){ persistCourses(); searchResults.value=[]; papers.value=[]; messages.value=loadConversation(course.value); refresh() }
+function saveConversation(){localStorage.setItem('zhixue_chat_'+course.value,JSON.stringify(messages.value.filter(m=>!m.streaming).slice(-40)))}
+async function scrollMessages(){await nextTick();const el=messageBox.value;if(el)el.scrollTop=el.scrollHeight}
 const searchQuery = ref(''), searchResults = ref([]), searchBusy = ref(false), searchMode = ref('hybrid'), rerankEnabled = ref(false), evalText = ref(''), evalResult = ref(null), evalBusy = ref(false), modelStatus = ref(null), modelTestResult = ref('')
-const messages = ref([{role:'assistant',content:'你好！我是你的 AI 课程学习助手。你可以上传课程 PDF，之后我会优先根据课程资料回答；也可以生成知识点总结、练习题、复习卡片或学习计划。'}])
-const input = ref(''), busy = ref(false), status = ref('正在连接后端…'), error = ref('')
+const welcomeMessage = {role:'assistant',content:'你好！我是你的 AI 课程学习助手。你可以上传课程 PDF，之后我会优先根据课程资料回答；也可以生成知识点总结、练习题、复习卡片或学习计划。'}
+function loadConversation(name){try{const saved=JSON.parse(localStorage.getItem('zhixue_chat_'+name)||'null');return Array.isArray(saved)&&saved.length?saved: [welcomeMessage]}catch{return [welcomeMessage]}}
+const messages = ref(loadConversation(course.value))
+const currentController = ref(null)
+const input = ref(''), busy = ref(false), status = ref('正在连接后端…'), error = ref(''), messageBox = ref(null)
 const papers = ref([]), datasets = ref([]), reports = ref([]), selectedDataset = ref(''), analysis = ref(null)
 const topic = ref(''), materialKind = ref('summary'), material = ref(null)
 const student = ref({stats:{sessions:0,minutes:0,hours:0,avg_score:null,quiz_count:0},goals:[],activities:[]}), goalTitle=ref(''), goalDate=ref(''), activityTitle=ref(''), activityMinutes=ref(30), activityKind=ref('study'), activityScore=ref('')
@@ -26,9 +31,26 @@ async function logActivity(){if(!activityTitle.value.trim())return;try{await api
 async function finishGoal(id){try{await api.completeGoal(id);await loadStudent()}catch(e){error.value=e.message}}
 const rendered = (s)=>DOMPurify.sanitize(marked.parse(s||''))
 async function refresh(){ try { await api.health(); await loadStudent(); status.value='后端已连接'; const [p,d,r,m,c]=await Promise.all([api.papers(course.value),api.datasets(),api.reports(),api.modelStatus(),api.courses()]); papers.value=p.items;datasets.value=d.items;reports.value=r.items;modelStatus.value=m; courses.value=[...new Set([...courses.value,...c.items.map(x=>x.name)])]; if(!selectedDataset.value&&datasets.value.length)selectedDataset.value=datasets.value[0].filename } catch(e){status.value='后端未连接';error.value=e.message} }
-onMounted(refresh)
+onMounted(()=>{refresh();scrollMessages()})
 async function testModel(){modelTestResult.value='正在测试真实 API…';try{const r=await api.testModel();modelTestResult.value=`连接成功：${r.model}`}catch(e){modelTestResult.value=`连接失败：${e.message}`} }
-async function send(){ if(!input.value.trim()||busy.value)return; const q=input.value.trim();input.value='';messages.value.push({role:'user',content:q});busy.value=true;error.value='';try{const r=await api.chat(q,course.value,threshold.value);messages.value.push({role:'assistant',content:r.answer,sources:r.sources||[]})}catch(e){error.value=e.message;messages.value.push({role:'assistant',content:'请求失败：'+e.message})}finally{busy.value=false} }
+async function runQuestion(q, history=[]){
+  const reply={role:'assistant',content:'',sources:[],streaming:true,question:q};messages.value.push(reply);busy.value=true;error.value='';currentController.value=new AbortController();await scrollMessages()
+  try{
+    await api.streamChat(q,course.value,threshold.value,(event)=>{
+      if(event.type==='meta'){reply.sources=event.data.sources||[];reply.mode=event.data.mode}
+      else if(event.type==='token'){reply.content+=event.data;scrollMessages()}
+      else if(event.type==='done'){reply.streaming=false}
+    },history,currentController.value.signal)
+    reply.streaming=false
+  }catch(e){
+    reply.streaming=false
+    if(e.name==='AbortError'){reply.stopped=true;if(!reply.content)reply.content='（已停止生成）'}
+    else{error.value=e.message;reply.content=reply.content?reply.content+'\n\n**生成中断：** '+e.message:'请求失败：'+e.message}
+  }finally{busy.value=false;currentController.value=null;saveConversation();await scrollMessages()}
+}
+async function send(){if(!input.value.trim()||busy.value)return;const q=input.value.trim();input.value='';const history=messages.value.filter(m=>!m.streaming).slice(-12).map(m=>({role:m.role,content:m.content}));messages.value.push({role:'user',content:q});await runQuestion(q,history)}
+function stopGeneration(){if(currentController.value)currentController.value.abort()}
+async function regenerate(index){if(busy.value)return;let aiIndex=index??messages.value.length-1;while(aiIndex>=0&&messages.value[aiIndex].role!=='assistant')aiIndex--;if(aiIndex<0)return;let userIndex=aiIndex-1;while(userIndex>=0&&messages.value[userIndex].role!=='user')userIndex--;if(userIndex<0)return;const q=messages.value[userIndex].content;const history=messages.value.slice(0,userIndex).filter(m=>!m.streaming).slice(-12).map(m=>({role:m.role,content:m.content}));messages.value.splice(userIndex+1);await runQuestion(q,history)}
 async function uploadPaper(e){const file=e.target.files?.[0];if(!file)return;busy.value=true;error.value='';try{const r=await api.uploadPaper(file,course.value);status.value=`已建立知识索引：${r.filename}（${r.chunks} 个文本片段）`;await refresh()}catch(e){error.value=e.message}finally{busy.value=false;e.target.value=''} }
 async function uploadDataset(e){const file=e.target.files?.[0];if(!file)return;try{const r=await api.uploadDataset(file);status.value=`已上传 ${r.filename}，共 ${r.rows} 行`;await refresh();selectedDataset.value=r.filename}catch(e){error.value=e.message}finally{e.target.value=''} }
 async function makeMaterial(){if(!topic.value.trim())return;busy.value=true;error.value='';try{material.value=await api.material(materialKind.value,topic.value,level.value,course.value,threshold.value)}catch(e){error.value=e.message}finally{busy.value=false}}
@@ -55,7 +77,7 @@ const currentTitle=computed(()=>({chat:'AI 学习问答',library:'课程知识�
 
     <section v-if="active==='chat'" class="content chat-layout">
       <div class="welcome-card"><div class="welcome-copy"><div class="tag"><Sparkles :size="14"/> AI 学习伙伴</div><h2>今天，想学会什么？</h2><p>提问、梳理知识，或把难懂的概念拆解成简单步骤。</p><div class="suggestions"><button v-for="s in ['用简单的例子解释什么是神经网络','帮我总结本章核心知识点','生成 5 道选择题并附答案解析']" :key="s" @click="input=s">{{s}} <span>↗</span></button></div></div><div class="welcome-art"><div class="orb"><Bot :size="58"/></div><div class="orbit orbit-a"></div><div class="orbit orbit-b"></div><span class="float-chip chip-one">学习 · 理解 · 掌握</span><span class="float-chip chip-two">AI + 课程知识</span></div></div>
-      <div class="chat-panel"><div class="panel-heading"><div><strong>学习对话</strong><small>回答会优先参考已上传的课程资料</small></div><span class="online"><i></i> 助手就绪</span></div><div class="messages" ref="messageBox"><div v-for="(m,i) in messages" :key="i" class="message-row" :class="m.role"><div class="message-avatar"> <Bot v-if="m.role==='assistant'" :size="17"/><span v-else>我</span></div><div class="message-body"><div class="message-name">{{m.role==='assistant'?'知学 AI':'你'}}</div><div class="bubble" v-html="rendered(m.content)"></div><div v-if="m.sources?.length" class="source-list"><span class="source-title">参考课程资料</span><span v-for="(s,j) in m.sources" :key="j" class="source-chip"><FileText :size="12"/> {{s.filename}} · 片段 {{s.chunk_id}}</span></div></div></div><div v-if="busy" class="message-row assistant"><div class="message-avatar"><Bot :size="17"/></div><div class="bubble typing">正在整理思路<span>.</span><span>.</span><span>.</span></div></div></div><form class="composer" @submit.prevent="send"><textarea v-model="input" rows="1" placeholder="输入你的课程问题…（Enter 发送，Shift + Enter 换行）" @keydown.enter.exact.prevent="send"/><button class="send-btn" :disabled="busy||!input.trim()"><Send :size="17"/> 发送</button></form><div class="privacy-note">AI 生成内容可能有误，重要知识点请结合教材与教师讲解核对。</div></div>
+      <div class="chat-panel"><div class="panel-heading"><div><strong>学习对话</strong><small>回答会优先参考已上传的课程资料</small></div><span class="online"><i></i> 助手就绪</span></div><div class="messages" ref="messageBox"><div v-for="(m,i) in messages" :key="i" class="message-row" :class="m.role"><div class="message-avatar"> <Bot v-if="m.role==='assistant'" :size="17"/><span v-else>我</span></div><div class="message-body"><div class="message-name">{{m.role==='assistant'?'知学 AI':'你'}}</div><div class="bubble markdown-body" v-html="rendered(m.content)"></div><span v-if="m.streaming" class="stream-cursor">▍ 正在生成</span><div v-if="m.sources?.length" class="source-list"><span class="source-title">参考课程资料</span><span v-for="(s,j) in m.sources" :key="j" class="source-chip"><FileText :size="12"/> {{s.filename}} · 片段 {{s.chunk_id}}</span></div><div v-if="m.role==='assistant'&&!m.streaming&&i>0" class="message-actions"><button type="button" @click="regenerate(i)" :disabled="busy"><RefreshCw :size="13"/> 重新生成</button></div></div></div></div><form class="composer" @submit.prevent="send"><textarea v-model="input" rows="1" placeholder="输入你的课程问题…（Enter 发送，Shift + Enter 换行）" @keydown.enter.exact.prevent="send"/><button v-if="busy" type="button" class="send-btn stop-btn" @click="stopGeneration"><span>■</span> 停止</button><button v-else class="send-btn" :disabled="!input.trim()"><Send :size="17"/> 发送</button></form><div class="privacy-note">AI 生成内容可能有误，重要知识点请结合教材与教师讲解核对。</div></div>
     </section>
 
     <section v-else-if="active==='library'" class="content">
